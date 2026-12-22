@@ -150,7 +150,7 @@ func setReminder(s *puffsy.ModalSubmit) error {
 	secs, ok := strings.CutPrefix(s.CustomID, formPrefix)
 	n, err := strconv.ParseInt(secs, 10, 64)
 	if !ok || err != nil {
-		return s.ReplyEphemeral("That form is from an older version of reminders. Run /remind me again.")
+		return s.ReplyEphemeral("That form is from an earlier Release of reminders. Run /remind me again.")
 	}
 	text := strings.TrimSpace(s.Values["text"])
 	if text == "" {
@@ -233,7 +233,7 @@ func showList(i *puffsy.Interaction) error {
 func cancel(c *puffsy.ComponentInteraction) error {
 	id, ok := strings.CutPrefix(c.CustomID, cancelPrefix)
 	if !ok {
-		return c.ReplyEphemeral("That button is from an older version of reminders. Run /remind list again.")
+		return c.ReplyEphemeral("That button is from an earlier Release of reminders. Run /remind list again.")
 	}
 	reminders := c.Collection("reminders")
 	doc, err := reminders.Get(id)
