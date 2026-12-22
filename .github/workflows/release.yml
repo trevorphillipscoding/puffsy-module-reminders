@@ -1,0 +1,42 @@
+# Pushing a tag such as v0.1.0 publishes a Release: the Module is tested,
+# built with TinyGo, its manifest checked, the .wasm attested, and a GitHub
+# Release created with exactly that one .wasm attached.
+#
+# puffsy only installs a Release whose .wasm is attested as built by a
+# workflow in this same repo, from the commit the tag points to. Attestations
+# need a public repo on GitHub's Free, Pro and Team plans.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the Release and upload the .wasm
+  id-token: write # sign the attestation
+  attestations: write # store the attestation
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # TinyGo uses the Go on the PATH, so it comes after setup-go.
+      - uses: acifani/setup-tinygo@v3
+        with:
+          tinygo-version: "0.45.0"
+      # The same steps run locally with `make release`.
+      - name: Test, build, and check the manifest
+        run: make release WASM=module.wasm
+      # Attest before publishing, so a failed attestation leaves no Release.
+      - name: Attest the build
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: module.wasm
+      - name: Publish the Release with exactly one .wasm
+        run: gh release create "$GITHUB_REF_NAME" module.wasm --verify-tag --title "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
