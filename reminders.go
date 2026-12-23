@@ -3,7 +3,9 @@
 // a form for the text; a Timer posts the reminder in the same channel when
 // it comes due. /remind list shows the member their reminders, privately,
 // with a button to cancel each. A daily batch clears reminders that were
-// missed long ago.
+// missed long ago. On the Dashboard, the Reminders Page lists the Server's
+// upcoming reminders for its Server Admins, and the Reminder Page changes
+// or deletes one.
 package main
 
 import (
