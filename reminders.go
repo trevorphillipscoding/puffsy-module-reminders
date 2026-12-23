@@ -60,7 +60,7 @@ var Module = &puffsy.Module{
 	},
 	Pages: []puffsy.Page{
 		{Name: "reminders", Title: "Reminders", Handler: showReminders},
-		{Name: "reminder", Title: "Reminder", Unlisted: true, Handler: showReminder},
+		{Name: "reminder", Title: "Reminder", Unlisted: true, Handler: showReminder, Submit: changeReminder},
 	},
 	OnModal:     setReminder,
 	OnComponent: cancel,

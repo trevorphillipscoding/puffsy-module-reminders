@@ -375,3 +375,171 @@ func TestAMissedReminderSaysSo(t *testing.T) {
 		t.Fatalf("the missed reminder reads %q, want it to say it was missed", got)
 	}
 }
+
+// save submits the Reminder Page's form for id with text and when.
+func save(h *sdktest.Host, id, text string, when time.Time) sdktest.SubmitResult {
+	return h.SubmitPage("reminder", "save", map[string]any{"text": text, "when": when},
+		sdktest.AsViewer(admin), sdktest.WithParams(map[string]string{"id": id}))
+}
+
+// problemsOf is the problems of a submit, as field: message.
+func problemsOf(s sdktest.SubmitResult) []string {
+	var out []string
+	for _, p := range s.Problems {
+		out = append(out, p.Field+": "+p.Message)
+	}
+	return out
+}
+
+func TestEditingAReminderChangesWhatIsPostedAndWhen(t *testing.T) {
+	h := reminders(t)
+	set(t, h, ada, "1h", "stretch")
+	id := onlyReminder(t, h)
+	when := h.Now().Add(3 * time.Hour)
+
+	s := save(h, id, "stretch and drink water", when)
+
+	if s.Err != nil || len(s.Problems) != 0 || s.Done == nil || s.Done.Message != "Saved." || s.Done.Page != "" {
+		t.Fatalf("saving gave %+v, want Saved. on the same Page", s)
+	}
+	if rs := h.TimePasses(3*time.Hour - time.Minute); len(rs) != 0 {
+		t.Fatalf("got %+v before the new time, want nothing at the old one", rs)
+	}
+	rs := h.TimePasses(time.Minute)
+	want := sdktest.Message{ChannelID: sdktest.DefaultChannelID, Content: "⏰ <@42>, you asked me to remind you: stretch and drink water"}
+	if len(rs) != 1 || len(rs[0].Messages) != 1 || rs[0].Messages[0] != want {
+		t.Fatalf("at the new time got %+v, want only %+v", rs, want)
+	}
+}
+
+func TestEditingAReminderShowsInTheMembersList(t *testing.T) {
+	h := reminders(t)
+	set(t, h, ada, "1h", "stretch")
+	when := h.Now().Add(2 * time.Hour)
+
+	save(h, onlyReminder(t, h), "walk", when)
+
+	if got, want := list(t, h, ada).Content, "Your reminders:\n1. "+at(when)+": walk"; got != want {
+		t.Fatalf("ada's list reads %q, want %q", got, want)
+	}
+}
+
+func TestEditingAReminderRefusesATimeThatHasPassedOrATextTooLong(t *testing.T) {
+	for name, c := range map[string]struct {
+		text  string
+		ahead time.Duration
+		want  []string
+	}{
+		"a time that has passed": {"stretch", -time.Minute, []string{"when: That time has passed. Pick one in the future."}},
+		"now":                    {"stretch", 0, []string{"when: That time has passed. Pick one in the future."}},
+		"over a year ahead":      {"stretch", maxAhead + time.Minute, []string{"when: A reminder can be at most a year ahead."}},
+		"a text too long":        {strings.Repeat("é", 1001), time.Hour, []string{"text: A reminder can be at most 1000 characters. This is 1001."}},
+		"only spaces":            {"   ", time.Hour, []string{"text: A reminder needs some text."}},
+		"both": {strings.Repeat("a", 1200), -time.Hour, []string{
+			"text: A reminder can be at most 1000 characters. This is 1200.",
+			"when: That time has passed. Pick one in the future.",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := reminders(t)
+			set(t, h, ada, "1h", "stretch")
+			id := onlyReminder(t, h)
+
+			s := save(h, id, c.text, h.Now().Add(c.ahead))
+
+			if got := problemsOf(s); s.Err != nil || s.Done != nil || !slices.Equal(got, c.want) {
+				t.Fatalf("saving gave %+v with problems %q, want %q", s, got, c.want)
+			}
+			rs := h.TimePasses(time.Hour)
+			if len(rs) != 1 || len(rs[0].Messages) != 1 || !strings.HasSuffix(rs[0].Messages[0].Content, ": stretch") {
+				t.Fatalf("got %+v, want the reminder posted as it was", rs)
+			}
+		})
+	}
+}
+
+func TestAMaximalReminderCanBeSaved(t *testing.T) {
+	h := reminders(t)
+	set(t, h, ada, "1h", "stretch")
+
+	s := save(h, onlyReminder(t, h), strings.Repeat("é", 1000), h.Now().Add(maxAhead))
+
+	if s.Err != nil || len(s.Problems) != 0 || s.Done == nil {
+		t.Fatalf("saving gave %+v, want it saved", s)
+	}
+}
+
+func TestEditingAMissedReminderPostsItAtItsNewTime(t *testing.T) {
+	h := reminders(t)
+	missed(t, h, ada, "1h", "stretch")
+	id := onlyReminder(t, h)
+	h.TimePasses(time.Hour + retryFor) // missed, and no longer tried
+	h.AddChannel(99)                   // its channel is back
+
+	if s := save(h, id, "stretch", h.Now().Add(time.Hour)); s.Done == nil {
+		t.Fatalf("saving gave %+v, want it saved", s)
+	}
+
+	rs := h.TimePasses(time.Hour)
+	if len(rs) != 1 || len(rs[0].Messages) != 1 || rs[0].Messages[0].ChannelID != 99 {
+		t.Fatalf("got %+v, want the reminder posted at its new time", rs)
+	}
+}
+
+func TestEditingAReminderWorksInAServerWithTooManyRemindersWaiting(t *testing.T) {
+	h := reminders(t)
+	for m := range 40 { // 40 members with 25 each fill the Server's 1000 Timers
+		for n := 1; n <= 25; n++ {
+			set(t, h, puffsy.ID(100+m), fmt.Sprintf("%dm", n), "x")
+		}
+	}
+	id := rowsOf(t, tableOf(t, openReminders(t, h, nil)))[0].id
+
+	if s := save(h, id, "moved", h.Now().Add(2*time.Hour)); s.Err != nil || s.Done == nil {
+		t.Fatalf("saving gave %+v, want it saved, since it keeps its Timer", s)
+	}
+}
+
+func TestAMissedReminderCanNotBeGivenANewTimeInAServerWithTooManyRemindersWaiting(t *testing.T) {
+	h := reminders(t)
+	missed(t, h, ada, "1m", "stretch")
+	id := onlyReminder(t, h)
+	h.TimePasses(time.Minute)
+	for m := range 40 {
+		for n := 1; n <= 25; n++ {
+			set(t, h, puffsy.ID(100+m), fmt.Sprintf("%dm", n), "x")
+		}
+	}
+
+	s := save(h, id, "stretch", h.Now().Add(2*time.Hour))
+
+	if want := []string{": This Server has too many reminders waiting. Try again once some have been posted."}; s.Err != nil || !slices.Equal(problemsOf(s), want) {
+		t.Fatalf("saving gave %+v, want %q", s, want)
+	}
+}
+
+func TestDeletingAReminderStopsItAndShowsReminders(t *testing.T) {
+	h := reminders(t)
+	set(t, h, ada, "1h", "stretch")
+	set(t, h, ada, "2h", "walk")
+	id := rowsOf(t, tableOf(t, openReminders(t, h, nil)))[0].id
+
+	s := h.SubmitPage("reminder", "delete", nil, sdktest.AsViewer(admin), sdktest.WithParams(map[string]string{"id": id}))
+
+	if s.Err != nil || s.Done == nil || s.Done.Message != "Reminder deleted." || s.Done.Page != "reminders" || len(s.Done.Params) != 0 {
+		t.Fatalf("deleting gave %+v, want Reminder deleted. on Reminders", s)
+	}
+	if rows := rowsOf(t, tableOf(t, openReminders(t, h, nil))); len(rows) != 1 || rows[0].text != "walk" {
+		t.Fatalf("Reminders lists %+v, want only the other reminder", rows)
+	}
+	if got := textOf(openReminder(t, h, id)); !strings.HasPrefix(got, "There's no such reminder.") {
+		t.Fatalf("the deleted reminder reads %q, want it missing", got)
+	}
+	rs := h.TimePasses(2 * time.Hour)
+	if len(rs) != 1 || len(rs[0].Messages) != 1 || !strings.HasSuffix(rs[0].Messages[0].Content, ": walk") {
+		t.Fatalf("got %+v, want only the other reminder posted", rs)
+	}
+	if got := list(t, h, ada).Content; strings.Contains(got, "stretch") {
+		t.Fatalf("ada's list reads %q, want the deleted reminder gone", got)
+	}
+}

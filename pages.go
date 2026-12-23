@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/trevorphillipscoding/puffsy-sdk/puffsy"
 )
@@ -157,4 +159,65 @@ func showReminder(v *puffsy.PageView) ([]puffsy.Block, error) {
 		puffsy.DestructiveButton("Delete", "delete", "Delete this reminder? It won't be posted.", nil),
 		allReminders,
 	), nil
+}
+
+// changeReminder answers the Reminder Page's form, which saves the
+// reminder, and its button, which deletes it.
+func changeReminder(s *puffsy.PageSubmit) (puffsy.Submitted, error) {
+	reminders := s.Collection("reminders")
+	doc, err := findReminder(reminders, s.Params["id"])
+	switch {
+	case err != nil:
+		return puffsy.Submitted{}, err
+	case doc == nil: // posted or deleted since the Page was drawn
+		return puffsy.DoneShowing("That reminder was already posted or deleted.", "reminders", nil), nil
+	case s.Action == "save":
+		return saveReminder(s, reminders, doc)
+	case s.Action == "delete":
+		if err := s.CancelTimer(timerPrefix + doc.ID); err != nil {
+			return puffsy.Submitted{}, err
+		}
+		if err := reminders.Delete(doc.ID); err != nil {
+			return puffsy.Submitted{}, err
+		}
+		return puffsy.DoneShowing("Reminder deleted.", "reminders", nil), nil
+	}
+	return puffsy.Submitted{}, errors.New("unknown action " + s.Action)
+}
+
+// saveReminder saves the reminder doc with the form's text and time, if
+// they keep the rules a member's reminder keeps, and moves its Timer.
+func saveReminder(s *puffsy.PageSubmit, reminders *puffsy.Documents, doc *puffsy.Document) (puffsy.Submitted, error) {
+	text := strings.TrimSpace(s.Values.Text("text"))
+	due, _ := s.Values.Time("when")
+	var problems []puffsy.Problem
+	switch n := utf8.RuneCountInString(text); {
+	case n == 0:
+		problems = append(problems, puffsy.FieldProblem("text", "A reminder needs some text."))
+	case n > maxText:
+		problems = append(problems, puffsy.FieldProblem("text", "A reminder can be at most 1000 characters. This is "+strconv.Itoa(n)+"."))
+	}
+	switch now := s.Now(); {
+	case !due.After(now):
+		problems = append(problems, puffsy.FieldProblem("when", "That time has passed. Pick one in the future."))
+	case due.Sub(now) > maxAhead:
+		problems = append(problems, puffsy.FieldProblem("when", "A reminder can be at most a year ahead."))
+	}
+	if len(problems) > 0 {
+		return puffsy.Problems(problems...), nil
+	}
+	// The Timer first, as when a member sets a reminder. One that's
+	// waiting keeps its Timer, moved; a missed one needs a new one.
+	if err := s.SetTimer(timerPrefix+doc.ID, due, ""); err != nil {
+		if puffsy.IsCode(err, puffsy.CodeTooManyTimers) {
+			return puffsy.Problems(puffsy.FormProblem("This Server has too many reminders waiting. Try again once some have been posted.")), nil
+		}
+		return puffsy.Submitted{}, err
+	}
+	doc.SetString("text", text)
+	doc.SetInt("due", due.Unix())
+	if err := reminders.Put(doc); err != nil {
+		return puffsy.Submitted{}, err
+	}
+	return puffsy.Done("Saved."), nil
 }
