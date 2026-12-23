@@ -96,7 +96,65 @@ func isReminderID(id string) bool {
 	return strings.Trim(n, "0123456789abcdefghijklmnopqrstuvwxyz") == ""
 }
 
-// showReminder draws the Reminder Page: one reminder, by its id parameter.
+// allReminders links back to the Reminders Page.
+var allReminders = puffsy.Paragraph(puffsy.Linked("All reminders", puffsy.ToPage("reminders", nil)))
+
+// findReminder is the reminder with this ID, or nil if there's none. The ID
+// comes from a Page's parameters, which anyone can edit, so one that can't
+// be a reminder's is none too.
+func findReminder(reminders *puffsy.Documents, id string) (*puffsy.Document, error) {
+	if !isReminderID(id) {
+		return nil, nil
+	}
+	doc, err := reminders.Get(id)
+	if err != nil || doc.Revision == 0 {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// showReminder draws the Reminder Page: one reminder, by its id parameter,
+// with a form to change its text and time, and a button to delete it.
 func showReminder(v *puffsy.PageView) ([]puffsy.Block, error) {
-	return []puffsy.Block{puffsy.Paragraph(puffsy.Text("There's no such reminder."))}, nil
+	doc, err := findReminder(v.Collection("reminders"), v.Params["id"])
+	if err != nil {
+		return nil, err
+	}
+	if doc == nil {
+		return []puffsy.Block{
+			puffsy.Paragraph(puffsy.Text("There's no such reminder. It may have been posted or deleted.")),
+			allReminders,
+		}, nil
+	}
+	member, _ := doc.Member("member")
+	channel, _ := doc.Int("channel")
+	text, _ := doc.String("text")
+	at, _ := doc.Int("due")
+	due := time.Unix(at, 0).UTC()
+	blocks := []puffsy.Block{puffsy.Table([]string{"Set by", "Channel", "Due"}, puffsy.Row(
+		puffsy.MemberCell(member),
+		puffsy.ChannelCell(puffsy.ID(channel)),
+		puffsy.TimeCell(due),
+	))}
+	if !due.After(v.Now()) {
+		blocks = append(blocks, puffsy.Paragraph(puffsy.Bold("Missed."), puffsy.Text(" It couldn't be posted when it was due. Give it a new time to post it then.")))
+	}
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(line); line != "" {
+			blocks = append(blocks, puffsy.Paragraph(puffsy.Text(line)))
+		}
+	}
+	return append(blocks,
+		puffsy.FormBlock(puffsy.Form{
+			Action: "save",
+			Title:  "Change it",
+			Submit: "Save",
+			Fields: []puffsy.Field{
+				puffsy.TextField("text", "Text").Long().Required().Initial(text),
+				puffsy.TimeField("when", "When").Required().Initial(due),
+			},
+		}),
+		puffsy.DestructiveButton("Delete", "delete", "Delete this reminder? It won't be posted.", nil),
+		allReminders,
+	), nil
 }

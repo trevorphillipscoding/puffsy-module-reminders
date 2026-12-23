@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/trevorphillipscoding/puffsy-sdk/contract"
 	"github.com/trevorphillipscoding/puffsy-sdk/puffsy"
 	"github.com/trevorphillipscoding/puffsy-sdk/sdktest"
 )
@@ -247,5 +249,129 @@ func TestRemindersReadsABadCursorAsTheFirstPage(t *testing.T) {
 		if len(got) != 1 || got[0].text != "stretch" {
 			t.Fatalf("with from=%q the table has %+v, want the first page", from, got)
 		}
+	}
+}
+
+// openReminder opens the Reminder Page for id and checks it drew.
+func openReminder(t *testing.T, h *sdktest.Host, id string) []puffsy.Block {
+	t.Helper()
+	p := h.OpenPage("reminder", sdktest.AsViewer(admin), sdktest.WithParams(map[string]string{"id": id}))
+	if p.Err != nil {
+		t.Fatalf("opening reminder %q failed: %v", id, p.Err)
+	}
+	return p.Blocks
+}
+
+// onlyReminder is the ID of the one reminder Reminders lists.
+func onlyReminder(t *testing.T, h *sdktest.Host) string {
+	t.Helper()
+	rows := rowsOf(t, tableOf(t, openReminders(t, h, nil)))
+	if len(rows) != 1 {
+		t.Fatalf("Reminders lists %+v, want one reminder", rows)
+	}
+	return rows[0].id
+}
+
+// formOf is the one form among blocks, or nil.
+func formOf(blocks []puffsy.Block) *contract.PageForm {
+	for _, b := range blocks {
+		if b.Form != nil {
+			return b.Form
+		}
+	}
+	return nil
+}
+
+func TestAReminderShowsWhoSetItWhereWhenAndItsWholeText(t *testing.T) {
+	h := reminders(t)
+	const kitchen puffsy.ID = 77
+	h.AddChannel(kitchen)
+	due := h.Now().Add(2 * time.Hour)
+	text := "take the bread out\n" + strings.Repeat("and the cake ", 10)
+	set(t, h, bob, "2h", text, sdktest.InChannel(kitchen))
+
+	blocks := openReminder(t, h, onlyReminder(t, h))
+
+	if !strings.Contains(textOf(blocks), strings.TrimSpace(text)) {
+		t.Fatalf("the Page reads %q, want the whole text %q", textOf(blocks), text)
+	}
+	table := tableOf(t, blocks)
+	if len(table.Rows) != 1 {
+		t.Fatalf("the table has %d rows, want one", len(table.Rows))
+	}
+	cells := map[string]puffsy.Cell{}
+	for i, c := range table.Rows[0].Cells {
+		cells[table.Columns[i]] = c
+	}
+	if c := cells["Set by"]; c.Kind != puffsy.CellMember || c.ID != bob {
+		t.Fatalf("Set by is %+v, want bob", c)
+	}
+	if c := cells["Channel"]; c.Kind != puffsy.CellChannel || c.ID != kitchen {
+		t.Fatalf("Channel is %+v, want the kitchen", c)
+	}
+	if c := cells["Due"]; c.Kind != puffsy.CellTime || !c.Time.Equal(due) {
+		t.Fatalf("Due is %+v, want %v", c, due)
+	}
+}
+
+func TestAReminderOffersAFormToEditItAndAButtonToDeleteIt(t *testing.T) {
+	h := reminders(t)
+	due := h.Now().Add(2 * time.Hour)
+	set(t, h, ada, "2h", "stretch")
+
+	blocks := openReminder(t, h, onlyReminder(t, h))
+
+	form := formOf(blocks)
+	if form == nil || len(form.Fields) != 2 {
+		t.Fatalf("got %+v, want a form with the text and the time", blocks)
+	}
+	text, when := form.Fields[0], form.Fields[1]
+	if text.Name != "text" || text.Type != puffsy.StringSetting || !text.Required || text.Initial == nil || text.Initial.String != "stretch" {
+		t.Fatalf("the first field is %+v, want the text, filled in", text)
+	}
+	if when.Name != "when" || when.Type != contract.SettingTypeTime || !when.Required || when.Initial == nil || !when.Initial.Time.Equal(due) {
+		t.Fatalf("the second field is %+v, want the time, filled in", when)
+	}
+	var del *contract.PageButton
+	for _, b := range blocks {
+		if b.Button != nil && b.Button.Action == "delete" {
+			del = b.Button
+		}
+	}
+	if del == nil || !del.Destructive {
+		t.Fatalf("got %+v, want a destructive delete button", blocks)
+	}
+}
+
+func TestAMissingOrBadReminderAnswersAsMissing(t *testing.T) {
+	h := reminders(t)
+	set(t, h, ada, "1h", "stretch")
+	id := onlyReminder(t, h)
+	h.TimePasses(time.Hour)
+
+	for _, id := range []string{id, "r999", "", "R1", "nope", "r1/../r2", strings.Repeat("r", 200)} {
+		blocks := openReminder(t, h, id)
+		if formOf(blocks) != nil || !strings.HasPrefix(textOf(blocks), "There's no such reminder.") {
+			t.Fatalf("reminder %q drew %+v, want it missing", id, blocks)
+		}
+		if _, ok := linkNamed(t, blocks, "All reminders"); !ok {
+			t.Fatalf("reminder %q drew %+v, want a link back to Reminders", id, blocks)
+		}
+	}
+}
+
+func TestAMissedReminderSaysSo(t *testing.T) {
+	h := reminders(t)
+	missed(t, h, ada, "1h", "stretch")
+	set(t, h, ada, "2h", "later")
+	id := rowsOf(t, tableOf(t, openReminders(t, h, nil)))[0].id
+	if got := textOf(openReminder(t, h, id)); strings.Contains(got, "Missed.") {
+		t.Fatalf("an upcoming reminder reads %q, want it not missed", got)
+	}
+
+	h.TimePasses(time.Hour)
+
+	if got := textOf(openReminder(t, h, id)); !strings.HasPrefix(got, "Missed. It couldn't be posted when it was due.") {
+		t.Fatalf("the missed reminder reads %q, want it to say it was missed", got)
 	}
 }
