@@ -3,7 +3,9 @@
 // a form for the text; a Timer posts the reminder in the same channel when
 // it comes due. /remind list shows the member their reminders, privately,
 // with a button to cancel each. A daily batch clears reminders that were
-// missed long ago.
+// missed long ago. On the Dashboard, the Reminders Page lists the Server's
+// upcoming reminders for its Server Admins, and the Reminder Page changes
+// or deletes one.
 package main
 
 import (
@@ -57,6 +59,10 @@ var Module = &puffsy.Module{
 	}},
 	Schedules: []puffsy.Schedule{
 		{Name: "prune", When: puffsy.Daily(puffsy.At(3, 0)), Handler: prune},
+	},
+	Pages: []puffsy.Page{
+		{Name: "reminders", Title: "Reminders", Handler: showReminders},
+		{Name: "reminder", Title: "Reminder", Unlisted: true, Handler: showReminder, Submit: changeReminder},
 	},
 	OnModal:     setReminder,
 	OnComponent: cancel,
