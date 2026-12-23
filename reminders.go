@@ -128,7 +128,23 @@ func openForm(i *puffsy.Interaction) error {
 	})
 }
 
-const tooMany = "You already have 25 reminders waiting. Cancel one with /remind list first."
+const (
+	tooMany       = "You already have 25 reminders waiting. Cancel one with /remind list first."
+	serverTooMany = "This Server has too many reminders waiting. Try again once some have been posted."
+	needsSomeText = "A reminder needs some text."
+)
+
+// textProblem is what's wrong with a reminder's text, already trimmed, or
+// "": a member's form and a Server Admin's both keep these rules.
+func textProblem(text string) string {
+	switch n := utf8.RuneCountInString(text); {
+	case n == 0:
+		return needsSomeText
+	case n > maxText:
+		return "A reminder can be at most " + strconv.Itoa(maxText) + " characters. This is " + strconv.Itoa(n) + "."
+	}
+	return ""
+}
 
 // readAhead reads when as a time ahead, or says what's wrong with it.
 func readAhead(when string) (time.Duration, string) {
@@ -159,8 +175,8 @@ func setReminder(s *puffsy.ModalSubmit) error {
 		return s.ReplyEphemeral("That form is from an earlier Release of reminders. Run /remind me again.")
 	}
 	text := strings.TrimSpace(s.Values["text"])
-	if text == "" {
-		return s.ReplyEphemeral("A reminder needs some text.")
+	if problem := textProblem(text); problem != "" {
+		return s.ReplyEphemeral(problem)
 	}
 	reminders := s.Collection("reminders")
 	if full, err := hasMaxWaiting(reminders, s.Member.ID); err != nil || full {
@@ -179,7 +195,7 @@ func setReminder(s *puffsy.ModalSubmit) error {
 	// Timer finds nothing to post.
 	if err := s.SetTimer(timerPrefix+id, due, ""); err != nil {
 		if puffsy.IsCode(err, puffsy.CodeTooManyTimers) {
-			return s.ReplyEphemeral("This Server has too many reminders waiting. Try again once some have been posted.")
+			return s.ReplyEphemeral(serverTooMany)
 		}
 		return err
 	}
