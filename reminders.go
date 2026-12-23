@@ -58,6 +58,10 @@ var Module = &puffsy.Module{
 	Schedules: []puffsy.Schedule{
 		{Name: "prune", When: puffsy.Daily(puffsy.At(3, 0)), Handler: prune},
 	},
+	Pages: []puffsy.Page{
+		{Name: "reminders", Title: "Reminders", Handler: showReminders},
+		{Name: "reminder", Title: "Reminder", Unlisted: true, Handler: showReminder},
+	},
 	OnModal:     setReminder,
 	OnComponent: cancel,
 	OnTimer:     post,
