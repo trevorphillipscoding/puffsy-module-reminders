@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/trevorphillipscoding/puffsy-sdk/puffsy"
 )
@@ -47,6 +46,13 @@ func showReminders(v *puffsy.PageView) ([]puffsy.Block, error) {
 		from := strconv.FormatInt(at, 10) + "." + last.ID
 		links = append(links, puffsy.Linked("Next page", puffsy.ToPage("reminders", map[string]string{"from": from})))
 	}
+	var paging []puffsy.Span
+	for i, link := range links {
+		if i > 0 {
+			paging = append(paging, puffsy.Text(" · "))
+		}
+		paging = append(paging, link)
+	}
 	var blocks []puffsy.Block
 	if len(docs) == 0 {
 		blocks = append(blocks, puffsy.Paragraph(puffsy.Text("No reminders are waiting. Members set them with /remind me.")))
@@ -66,12 +72,8 @@ func showReminders(v *puffsy.PageView) ([]puffsy.Block, error) {
 		}
 		blocks = append(blocks, puffsy.Table([]string{"Reminder", "Due", "Set by", "Channel"}, rows...))
 	}
-	for i, link := range links {
-		if i > 0 {
-			blocks[len(blocks)-1].Text.Spans = append(blocks[len(blocks)-1].Text.Spans, puffsy.Text(" · "), link)
-			continue
-		}
-		blocks = append(blocks, puffsy.Paragraph(link))
+	if len(paging) > 0 {
+		blocks = append(blocks, puffsy.Paragraph(paging...))
 	}
 	return blocks, nil
 }
@@ -191,11 +193,8 @@ func saveReminder(s *puffsy.PageSubmit, reminders *puffsy.Documents, doc *puffsy
 	text := strings.TrimSpace(s.Values.Text("text"))
 	due, _ := s.Values.Time("when")
 	var problems []puffsy.Problem
-	switch n := utf8.RuneCountInString(text); {
-	case n == 0:
-		problems = append(problems, puffsy.FieldProblem("text", "A reminder needs some text."))
-	case n > maxText:
-		problems = append(problems, puffsy.FieldProblem("text", "A reminder can be at most 1000 characters. This is "+strconv.Itoa(n)+"."))
+	if problem := textProblem(text); problem != "" {
+		problems = append(problems, puffsy.FieldProblem("text", problem))
 	}
 	switch now := s.Now(); {
 	case !due.After(now):
@@ -210,7 +209,7 @@ func saveReminder(s *puffsy.PageSubmit, reminders *puffsy.Documents, doc *puffsy
 	// waiting keeps its Timer, moved; a missed one needs a new one.
 	if err := s.SetTimer(timerPrefix+doc.ID, due, ""); err != nil {
 		if puffsy.IsCode(err, puffsy.CodeTooManyTimers) {
-			return puffsy.Problems(puffsy.FormProblem("This Server has too many reminders waiting. Try again once some have been posted.")), nil
+			return puffsy.Problems(puffsy.FormProblem(serverTooMany)), nil
 		}
 		return puffsy.Submitted{}, err
 	}
